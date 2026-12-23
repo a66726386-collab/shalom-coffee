@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 
 type Step =
@@ -10,7 +10,7 @@ type Step =
   | "confirm"
   | "complete";
 
-type Menu = "hot-americano" | "cold-brew-americano" | "apple";
+type Menu = "hot-americano" | "cold-brew-americano" | "apple" | "cheonggyul-chamomile";
 
 export default function Home() {
   const [step, setStep] = useState<Step>("name");
@@ -19,19 +19,69 @@ export default function Home() {
   const [menu, setMenu] = useState<Menu | null>(null);
   const [temperature, setTemperature] = useState<"HOT" | "ICE" | null>(null);
   const [quantity, setQuantity] = useState(1);
+  const [chamomileRemaining, setChamomileRemaining] = useState<number | null>(null);
+  const [isChamomileSoldOut, setIsChamomileSoldOut] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("");
+  const [isOpen, setIsOpen] = useState(false);
+  const [coldBrewAvailable, setColdBrewAvailable] = useState(true);
+  const [checkingOpenState, setCheckingOpenState] = useState(true);
+
+  const refreshChamomileInventory = useCallback(async () => {
+    const { data, error } = await supabase
+      .from("menu_inventory")
+      .select("remaining")
+      .eq("menu_key", "cheonggyul-chamomile")
+      .maybeSingle();
+
+    if (error) {
+      console.error("청귤 캐모마일 티 재고 조회 오류:", {
+        message: error.message,
+        code: error.code,
+        details: error.details,
+        hint: error.hint,
+      });
+      return;
+    }
+    if (data) {
+      setChamomileRemaining(data.remaining);
+      setIsChamomileSoldOut(data.remaining <= 0);
+    }
+  }, []);
 
   useEffect(() => {
+    refreshChamomileInventory();
+    const inventoryChannel = supabase
+      .channel("kiosk-menu-inventory")
+      .on("postgres_changes", {
+        event: "UPDATE",
+        schema: "public",
+        table: "menu_inventory",
+        filter: "menu_key=eq.cheonggyul-chamomile",
+      }, (payload) => {
+        const inventory = payload.new as { remaining: number };
+        setChamomileRemaining(inventory.remaining);
+        setIsChamomileSoldOut(inventory.remaining <= 0);
+      })
+      .subscribe();
+
     const loadOperatingState = async () => {
       const { data, error } = await supabase
         .from("cafe_settings")
-        .select("is_open")
+        .select("is_open, cold_brew_available")
         .eq("id", 1)
         .maybeSingle();
 
       if (error) {
-        console.error("운영 상태 확인 오류:", error);
+        console.error("운영 상태 확인 오류:", {
+          message: error.message,
+          code: error.code,
+          details: error.details,
+          hint: error.hint,
+        });
       } else if (data) {
         setIsOpen(data.is_open);
+        setColdBrewAvailable(data.cold_brew_available);
       }
 
       setCheckingOpenState(false);
@@ -50,21 +100,18 @@ export default function Home() {
           filter: "id=eq.1",
         },
         (payload) => {
-          const setting = payload.new as { is_open: boolean };
+          const setting = payload.new as { is_open: boolean; cold_brew_available: boolean };
           setIsOpen(setting.is_open);
+          setColdBrewAvailable(setting.cold_brew_available);
         }
       )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
+      supabase.removeChannel(inventoryChannel);
     };
-  }, []);
-
-  const [isSaving, setIsSaving] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [isOpen, setIsOpen] = useState(false);
-  const [checkingOpenState, setCheckingOpenState] = useState(true);
+  }, [refreshChamomileInventory]);
 
   const handleNameNext = () => {
     if (!name.trim()) {
@@ -76,14 +123,18 @@ export default function Home() {
   };
 
   const selectMenu = (selectedMenu: Menu) => {
+    if (selectedMenu === "cheonggyul-chamomile" && (!chamomileRemaining || chamomileRemaining < 1)) return;
+    if (selectedMenu === "cold-brew-americano" && !coldBrewAvailable) return;
     setMenu(selectedMenu);
     setQuantity(1);
-    setTemperature(selectedMenu === "hot-americano" ? "HOT" : selectedMenu === "cold-brew-americano" ? "ICE" : null);
+    setTemperature(selectedMenu === "hot-americano" || selectedMenu === "cheonggyul-chamomile" ? "HOT" : selectedMenu === "cold-brew-americano" ? "ICE" : null);
     setStep("quantity");
   };
 
   const increaseQuantity = () => {
-    setQuantity((current) => current + 1);
+    setQuantity((current) => menu === "cheonggyul-chamomile"
+      ? Math.min(current + 1, chamomileRemaining ?? 0)
+      : current + 1);
   };
 
   const decreaseQuantity = () => {
@@ -118,22 +169,58 @@ export default function Home() {
       return;
     }
 
+    if (menu === "cold-brew-americano" && !coldBrewAvailable) {
+      alert("콜드브루가 품절되었습니다. 핸드드립 핫 아메리카노를 선택해주세요.");
+      setStep("menu");
+      return;
+    }
+
     setIsSaving(true);
     setErrorMessage("");
 
-    const { error } = await supabase.from("orders").insert({
-      name: name.trim(),
-      menu: menu === "apple" ? "사과 아이스티" : "아메리카노",
-      temperature: menu === "apple" ? null : temperature,
-      taste: null,
-      quantity,
-      status: "pending",
-    });
+    const { error } = menu === "cheonggyul-chamomile"
+      ? await supabase.rpc("place_chamomile_order", {
+          p_name: name.trim(),
+          p_quantity: quantity,
+        })
+      : menu === "cold-brew-americano"
+      ? await supabase.rpc("place_cold_brew_order", {
+          p_name: name.trim(),
+          p_quantity: quantity,
+        })
+      : await supabase.from("orders").insert({
+          name: name.trim(),
+          menu: menu === "apple" ? "사과 아이스티" : "아메리카노",
+          temperature: menu === "apple" ? null : temperature,
+          taste: null,
+          quantity,
+          status: "pending",
+        });
 
     setIsSaving(false);
 
     if (error) {
       console.error("주문 저장 오류:", error);
+
+      if (menu === "cheonggyul-chamomile") {
+        await refreshChamomileInventory();
+        setErrorMessage(error.message.includes("재고") || error.message.includes("수량")
+          ? "남은 청귤 캐모마일 티 수량이 부족합니다. 메뉴를 다시 확인해주세요."
+          : "한정 메뉴 주문에 실패했습니다. 잠시 후 다시 시도해주세요.");
+        return;
+      }
+
+      if (menu === "cold-brew-americano") {
+        const { data: setting } = await supabase
+          .from("cafe_settings")
+          .select("cold_brew_available")
+          .eq("id", 1)
+          .maybeSingle();
+        if (setting) setColdBrewAvailable(setting.cold_brew_available);
+        setErrorMessage("콜드브루가 품절되어 주문을 접수하지 못했습니다. 핸드드립 핫 아메리카노를 선택해주세요.");
+        setStep("menu");
+        return;
+      }
 
       setErrorMessage(
         "주문 저장에 실패했습니다. 잠시 후 다시 시도해주세요."
@@ -143,6 +230,7 @@ export default function Home() {
     }
 
     // 주문 완료 화면
+    if (menu === "cheonggyul-chamomile") await refreshChamomileInventory();
     setStep("complete");
 
     // 주문 완료 후 약 3초 뒤 자동으로 첫 화면
@@ -220,7 +308,12 @@ export default function Home() {
                     </p>
                   </>
               ) : menu === "cold-brew-americano" ? (
-                <p className="text-2xl font-bold text-[#5D4037]">콜드브루 아이스 아메리카노는 바로 준비됩니다.</p>
+                <>
+                  <p className="text-2xl font-bold text-[#5D4037]">콜드브루 아이스 아메리카노는 바로 준비됩니다.</p>
+                  <p className="mt-3 text-xl font-medium text-gray-700">콜드브루가 소진되면 핸드드립 핫 아메리카노로 제공됩니다.</p>
+                </>
+              ) : menu === "cheonggyul-chamomile" ? (
+                <p className="text-2xl font-bold text-[#5D4037]">청귤 캐모마일 티는 따뜻하게 바로 준비됩니다.</p>
               ) : (
                 <p className="text-2xl font-bold text-[#5D4037]">
                   사과 아이스티는 바로 준비됩니다.
@@ -269,10 +362,18 @@ export default function Home() {
                 🔥 따뜻한 아메리카노는 약 6분 정도 걸립니다. 주문이 밀리면 약 10분 정도 소요될 수 있습니다.
               </p>
               <p className="mt-2 text-2xl leading-10 text-gray-600">
-                🧊 콜드브루 아이스 아메리카노는 바로 준비됩니다.
+                {coldBrewAvailable
+                  ? "🧊 콜드브루 아이스 아메리카노는 바로 준비됩니다."
+                  : "🔴 콜드브루 품절 · 핸드드립 핫 아메리카노를 선택해주세요."}
               </p>
               <p className="mt-2 text-2xl leading-10 text-gray-600">
                 🍎 사과 아이스티는 바로 준비됩니다.
+              </p>
+              <p className="mt-2 text-2xl leading-10 text-gray-600">
+                🌼 청귤 캐모마일 티는 따뜻하게 제공되며 24잔 한정입니다.
+              </p>
+              <p className="mt-2 text-xl leading-9 text-gray-500">
+                콜드브루 소진 시 아이스 커피는 핸드드립 핫 커피로 제공됩니다.
               </p>
             </div>
           </div>
@@ -335,7 +436,13 @@ export default function Home() {
             </p>
           </div>
 
-          <div className="grid gap-7 md:grid-cols-3">
+          {errorMessage && (
+            <div className="mb-6 rounded-2xl bg-red-50 p-5 text-center text-lg font-medium text-red-700">
+              {errorMessage}
+            </div>
+          )}
+
+          <div className="grid gap-7 md:grid-cols-2">
             <button
               onClick={() => selectMenu("hot-americano")}
               className="min-h-[320px] rounded-[2rem] bg-white p-10 text-center shadow-xl transition hover:scale-[1.02] active:scale-[0.98]"
@@ -353,11 +460,27 @@ export default function Home() {
 
             <button
               onClick={() => selectMenu("cold-brew-americano")}
-              className="min-h-[320px] rounded-[2rem] bg-white p-10 text-center shadow-xl transition hover:scale-[1.02] active:scale-[0.98]"
+              disabled={!coldBrewAvailable}
+              className="min-h-[320px] rounded-[2rem] bg-white p-10 text-center shadow-xl transition hover:scale-[1.02] active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400 disabled:shadow-none"
             >
               <div className="mb-5 text-8xl">🧊</div>
               <h2 className="text-4xl font-bold text-[#3E2723]">콜드브루 아이스 아메리카노</h2>
-              <p className="mt-4 text-2xl text-gray-500">바로 준비됩니다</p>
+              <p className={`mt-4 text-2xl font-bold ${coldBrewAvailable ? "text-gray-500" : "text-red-600"}`}>
+                {coldBrewAvailable ? "바로 준비됩니다" : "품절 · SOLD OUT"}
+              </p>
+            </button>
+
+            <button
+              onClick={() => selectMenu("cheonggyul-chamomile")}
+              disabled={isChamomileSoldOut || chamomileRemaining === null}
+              className="min-h-[320px] rounded-[2rem] bg-white p-10 text-center shadow-xl transition hover:scale-[1.02] active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400 disabled:shadow-none"
+            >
+              <div className="mb-5 text-8xl">🌼</div>
+              <h2 className="text-4xl font-bold text-[#3E2723]">청귤 캐모마일 티</h2>
+              <p className="mt-4 text-2xl text-gray-500">따뜻하게 · 바로 준비</p>
+              <p className={`mt-3 text-xl font-bold ${isChamomileSoldOut ? "text-red-600" : "text-[#5D4037]"}`}>
+                {chamomileRemaining === null ? "재고 확인 중..." : isChamomileSoldOut ? "품절 · SOLD OUT" : `잔여 ${chamomileRemaining}잔`}
+              </p>
             </button>
 
             <button
@@ -397,7 +520,7 @@ export default function Home() {
         <div className="w-full max-w-4xl">
           <div className="mb-8 text-center">
             <div className="text-8xl">
-              {menu === "apple" ? "🍎" : menu === "cold-brew-americano" ? "🧊" : "☕"}
+              {menu === "apple" ? "🍎" : menu === "cold-brew-americano" ? "🧊" : menu === "cheonggyul-chamomile" ? "🌼" : "☕"}
             </div>
 
             <h1 className="mt-5 text-5xl font-bold text-[#3E2723]">
@@ -405,7 +528,7 @@ export default function Home() {
             </h1>
 
             <p className="mt-4 text-2xl text-[#795548]">
-              {menu === "hot-americano" ? "핸드드립 핫 아메리카노" : menu === "cold-brew-americano" ? "콜드브루 아이스 아메리카노" : "사과 아이스티"}
+              {menu === "hot-americano" ? "핸드드립 핫 아메리카노" : menu === "cold-brew-americano" ? "콜드브루 아이스 아메리카노" : menu === "cheonggyul-chamomile" ? "청귤 캐모마일 티 · HOT" : "사과 아이스티"}
             </p>
           </div>
 
@@ -424,13 +547,15 @@ export default function Home() {
 
               <button
                 onClick={increaseQuantity}
-                className="h-24 w-24 rounded-full bg-[#5D4037] text-5xl font-bold text-white transition active:scale-90"
+                disabled={menu === "cheonggyul-chamomile" && quantity >= (chamomileRemaining ?? 0)}
+                className="h-24 w-24 rounded-full bg-[#5D4037] text-5xl font-bold text-white transition active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 +
               </button>
             </div>
 
             <p className="mt-7 text-2xl text-gray-500">잔</p>
+            {menu === "cheonggyul-chamomile" && <p className="mt-3 text-lg font-medium text-gray-500">현재 잔여 수량 {chamomileRemaining ?? "확인 중"}잔</p>}
           </div>
 
           <div className="mt-7 flex gap-5">
@@ -483,7 +608,7 @@ export default function Home() {
               <span className="text-2xl text-gray-500">메뉴</span>
 
               <span className="text-2xl font-bold text-gray-800">
-                {menu === "hot-americano" ? "☕ 핸드드립 핫 아메리카노" : menu === "cold-brew-americano" ? "🧊 콜드브루 아이스 아메리카노" : "🍎 사과 아이스티"}
+                {menu === "hot-americano" ? "☕ 핸드드립 핫 아메리카노" : menu === "cold-brew-americano" ? "🧊 콜드브루 아이스 아메리카노" : menu === "cheonggyul-chamomile" ? "🌼 청귤 캐모마일 티 · HOT" : "🍎 사과 아이스티"}
               </span>
             </div>
 

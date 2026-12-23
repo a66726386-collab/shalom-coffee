@@ -21,13 +21,21 @@ type Order = {
 const getMenuLabel = (order: Order) => {
   if (order.menu === "아메리카노" && order.temperature === "HOT") return "핸드드립 핫 아메리카노";
   if (order.menu === "아메리카노" && order.temperature === "ICE") return "콜드브루 아이스 아메리카노";
+  if (order.menu === "청귤 캐모마일 티") return "청귤 캐모마일 티 (HOT)";
   return order.menu;
 };
 
 const getMenuIcon = (order: Order) =>
   order.menu === "아메리카노"
     ? order.temperature === "ICE" ? "🧊" : "☕"
-    : "🍎";
+    : order.menu === "청귤 캐모마일 티" ? "🌼" : "🍎";
+
+const getPreparationNote = (order: Order) => {
+  if (order.menu === "청귤 캐모마일 티") return "따뜻하게 · 바로 준비";
+  if (order.menu === "아메리카노" && order.temperature === "HOT") return "핸드드립 · 약 6분";
+  if (order.menu === "아메리카노" && order.temperature === "ICE") return "콜드브루 · 바로 준비 (소진 시 핫 드립)";
+  return "바로 준비";
+};
 
 const playNewOrderSound = () => {
   try {
@@ -337,7 +345,7 @@ export default function KitchenPage() {
                           <div>
                             <h3 className="text-3xl font-bold text-gray-800">{getMenuLabel(order)}</h3>
                             <p className="mt-2 text-xl text-gray-500">
-                              {order.menu === "아메리카노" && order.temperature === "HOT" ? "핸드드립" : "바로 준비"}
+                              {getPreparationNote(order)}
                             </p>
                             <p className="mt-2 text-lg font-bold text-gray-700">{order.quantity}잔 · {getOrderTime(order.created_at)}</p>
                           </div>
@@ -402,7 +410,7 @@ export default function KitchenPage() {
                         <div>
                           <h3 className="text-3xl font-bold text-gray-800">{getMenuLabel(order)}</h3>
                           <p className="mt-2 text-xl text-gray-500">
-                            {order.menu === "아메리카노" && order.temperature === "HOT" ? "핸드드립" : "바로 준비"}
+                            {getPreparationNote(order)}
                           </p>
                           <p className="mt-2 text-xl font-bold text-gray-700">{order.quantity}잔</p>
                         </div>
@@ -458,7 +466,7 @@ export default function KitchenPage() {
                       </div>
                       <div className="mt-5 rounded-2xl bg-[#F8F5EF] p-5">
                         <p className="text-xl font-bold text-[#5D4037]">{getMenuLabel(order)}</p>
-                        {order.menu === "아메리카노" && order.temperature === "HOT" && <p className="mt-1 text-gray-500">핸드드립</p>}
+                        <p className="mt-1 text-gray-500">{getPreparationNote(order)}</p>
                         <p className="mt-2 text-lg font-bold text-gray-700">{order.quantity}잔</p>
                       </div>
                       <button

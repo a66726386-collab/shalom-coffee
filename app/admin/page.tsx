@@ -20,6 +20,7 @@ const getMenuLabel = (order: Order) => {
   if (order.menu === "아메리카노" && order.temperature === "HOT") return "핸드드립 핫 아메리카노";
   if (order.menu === "아메리카노" && order.temperature === "ICE") return "콜드브루 아이스 아메리카노";
   if (order.menu === "사과 아이스티") return "사과 아이스티";
+  if (order.menu === "청귤 캐모마일 티") return "청귤 캐모마일 티 (HOT)";
   return order.menu;
 };
 
@@ -53,6 +54,11 @@ export default function AdminPage() {
   const [deleting, setDeleting] = useState(false);
   const [isCafeOpen, setIsCafeOpen] = useState(true);
   const [updatingCafeOpen, setUpdatingCafeOpen] = useState(false);
+  const [isColdBrewAvailable, setIsColdBrewAvailable] = useState(true);
+  const [updatingColdBrew, setUpdatingColdBrew] = useState(false);
+  const [chamomileRemaining, setChamomileRemaining] = useState<number | null>(null);
+  const [chamomileQuantityInput, setChamomileQuantityInput] = useState("1");
+  const [updatingChamomileInventory, setUpdatingChamomileInventory] = useState(false);
   const [loading, setLoading] = useState(true);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
@@ -174,6 +180,10 @@ export default function AdminPage() {
         0
       );
 
+    const chamomileTeaCups = orders
+      .filter((order) => order.menu === "청귤 캐모마일 티")
+      .reduce((sum, order) => sum + Number(order.quantity || 0), 0);
+
     const pickedUpOrders = orders.filter(
       (order) => order.status === "picked_up"
     );
@@ -189,6 +199,7 @@ export default function AdminPage() {
       hotAmericanoCups,
       coldBrewCups,
       appleTeaCups,
+      chamomileTeaCups,
       pickedUpOrders: pickedUpOrders.length,
       pickedUpCups,
     };
@@ -255,10 +266,73 @@ export default function AdminPage() {
     setDeleting(false);
   };
 
+  const fetchChamomileInventory = async () => {
+    const { data, error } = await supabase
+      .from("menu_inventory")
+      .select("remaining")
+      .eq("menu_key", "cheonggyul-chamomile")
+      .maybeSingle();
+
+    if (error) {
+      console.error("청귤 캐모마일 재고 조회 오류:", error);
+      return;
+    }
+
+    setChamomileRemaining(data ? Number(data.remaining) : 0);
+  };
+
+  const adjustChamomileInventory = async (mode: "add" | "set") => {
+    if (updatingChamomileInventory) return;
+
+    const quantity = Number(chamomileQuantityInput);
+    if (
+      !Number.isSafeInteger(quantity) ||
+      quantity < 0 ||
+      (mode === "add" && quantity === 0)
+    ) {
+      alert(mode === "add" ? "추가할 수량을 1잔 이상 입력해주세요." : "재고 수량을 0 이상의 정수로 입력해주세요.");
+      return;
+    }
+
+    if (
+      mode === "set" &&
+      !window.confirm(`청귤 캐모마일 티의 잔여 재고를 ${quantity}잔으로 재설정할까요?`)
+    ) {
+      return;
+    }
+
+    setUpdatingChamomileInventory(true);
+
+    const { data, error } = await supabase.rpc("manage_chamomile_inventory", {
+      p_mode: mode,
+      p_quantity: quantity,
+    });
+
+    if (error) {
+      console.error("청귤 캐모마일 재고 변경 오류:", error);
+      alert("재고 변경에 실패했습니다. 재고 관리 SQL이 Supabase에 적용되었는지 확인해주세요.");
+      setUpdatingChamomileInventory(false);
+      return;
+    }
+
+    if (typeof data === "number") {
+      setChamomileRemaining(data);
+    } else {
+      await fetchChamomileInventory();
+    }
+
+    setUpdatingChamomileInventory(false);
+    alert(
+      mode === "add"
+        ? `${quantity}잔 추가했습니다.`
+        : `잔여 재고를 ${quantity}잔으로 재설정했습니다.`
+    );
+  };
+
   const fetchCafeOpenState = async () => {
     const { data, error } = await supabase
       .from("cafe_settings")
-      .select("is_open")
+      .select("is_open, cold_brew_available")
       .eq("id", 1)
       .maybeSingle();
 
@@ -267,7 +341,10 @@ export default function AdminPage() {
       return;
     }
 
-    if (data) setIsCafeOpen(data.is_open);
+    if (data) {
+      setIsCafeOpen(data.is_open);
+      setIsColdBrewAvailable(data.cold_brew_available);
+    }
   };
 
   const toggleCafeOpen = async () => {
@@ -301,6 +378,61 @@ export default function AdminPage() {
     setUpdatingCafeOpen(false);
   };
 
+  const toggleColdBrewAvailability = async () => {
+    if (updatingColdBrew) return;
+
+    const nextState = !isColdBrewAvailable;
+    const message = nextState
+      ? "콜드브루 판매를 다시 시작할까요?"
+      : "콜드브루를 품절 처리할까요?\n키오스크에서 새 콜드브루 주문이 막히고, 아직 완성되지 않은 콜드브루 주문은 핸드드립 핫으로 변경됩니다.";
+
+    if (!window.confirm(message)) return;
+
+    setUpdatingColdBrew(true);
+    const { error } = await supabase.rpc("set_cold_brew_available", {
+      p_available: nextState,
+    });
+
+    if (error) {
+      console.error("콜드브루 품절 상태 변경 오류:", error);
+      alert("콜드브루 품절 상태 변경에 실패했습니다. 재고 SQL 적용 여부를 확인해주세요.");
+      setUpdatingColdBrew(false);
+      return;
+    }
+
+    setIsColdBrewAvailable(nextState);
+    setUpdatingColdBrew(false);
+  };
+
+  useEffect(() => {
+    if (checkingAuth) return;
+
+    fetchChamomileInventory();
+
+    const channel = supabase
+      .channel("admin-chamomile-inventory")
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "menu_inventory",
+          filter: "menu_key=eq.cheonggyul-chamomile",
+        },
+        (payload) => {
+          const row = payload.new as { remaining?: number };
+          if (typeof row.remaining === "number") {
+            setChamomileRemaining(row.remaining);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [checkingAuth]);
+
   useEffect(() => {
     fetchCafeOpenState();
 
@@ -315,8 +447,9 @@ export default function AdminPage() {
           filter: "id=eq.1",
         },
         (payload) => {
-          const setting = payload.new as { is_open: boolean };
+          const setting = payload.new as { is_open: boolean; cold_brew_available: boolean };
           setIsCafeOpen(setting.is_open);
+          setIsColdBrewAvailable(setting.cold_brew_available);
         }
       )
       .subscribe();
@@ -365,6 +498,22 @@ export default function AdminPage() {
                 : isCafeOpen
                 ? "🟢 주문 받는 중"
                 : "🔴 주문 마감"}
+            </button>
+
+            <button
+              onClick={toggleColdBrewAvailability}
+              disabled={updatingColdBrew}
+              className={`rounded-xl px-5 py-3 font-bold text-white shadow transition disabled:opacity-50 ${
+                isColdBrewAvailable
+                  ? "bg-sky-600 hover:bg-sky-700"
+                  : "bg-red-600 hover:bg-red-700"
+              }`}
+            >
+              {updatingColdBrew
+                ? "변경 중..."
+                : isColdBrewAvailable
+                ? "🧊 콜드브루 판매 중"
+                : "🔴 콜드브루 품절"}
             </button>
 
                 <span className="text-5xl">☕</span>
@@ -416,6 +565,62 @@ export default function AdminPage() {
           </div>
         )}
 
+        <section className="mb-6 rounded-3xl bg-white p-7 shadow-lg">
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <h2 className="text-2xl font-bold text-[#3E2723]">
+                🌼 청귤 캐모마일 티 한정 재고 관리
+              </h2>
+              <p className="mt-2 text-gray-500">
+                현재 남은 수량을 확인하고 추가하거나 원하는 수량으로 재설정할 수 있습니다.
+              </p>
+              <p className="mt-3 text-3xl font-bold text-[#5D4037]">
+                {chamomileRemaining === null ? "불러오는 중..." : `${chamomileRemaining}잔 남음`}
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+              <div>
+                <label
+                  htmlFor="chamomile-quantity"
+                  className="mb-2 block text-sm font-bold text-gray-600"
+                >
+                  수량
+                </label>
+                <input
+                  id="chamomile-quantity"
+                  type="number"
+                  min="0"
+                  step="1"
+                  inputMode="numeric"
+                  value={chamomileQuantityInput}
+                  onChange={(event) => setChamomileQuantityInput(event.target.value)}
+                  className="w-full rounded-xl border border-gray-200 px-4 py-3 text-lg font-bold text-[#3E2723] outline-none focus:border-[#795548] sm:w-32"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => adjustChamomileInventory("add")}
+                disabled={updatingChamomileInventory}
+                className="rounded-xl bg-green-600 px-5 py-3 font-bold text-white shadow hover:bg-green-700 disabled:opacity-50"
+              >
+                {updatingChamomileInventory ? "변경 중..." : "＋ 한정수량 추가"}
+              </button>
+              <button
+                type="button"
+                onClick={() => adjustChamomileInventory("set")}
+                disabled={updatingChamomileInventory}
+                className="rounded-xl bg-[#795548] px-5 py-3 font-bold text-white shadow hover:bg-[#5D4037] disabled:opacity-50"
+              >
+                {updatingChamomileInventory ? "변경 중..." : "재고 재설정"}
+              </button>
+            </div>
+          </div>
+          <p className="mt-3 text-sm text-gray-400">
+            예: 현재 8잔에서 20잔 추가하면 28잔이 됩니다. 재설정은 입력한 숫자로 잔여 재고를 바꿉니다.
+          </p>
+        </section>
+
         <section className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           <div className="rounded-3xl bg-white p-7 shadow-lg">
             <p className="text-base text-gray-400">총 주문</p>
@@ -458,6 +663,12 @@ export default function AdminPage() {
             </p>
           </div>
           <div className="rounded-3xl bg-white p-7 shadow-lg">
+            <p className="text-base text-gray-400">청귤 캐모마일 티</p>
+            <p className="mt-2 text-4xl font-bold text-[#5D4037]">
+              {stats.chamomileTeaCups}<span className="ml-1 text-xl">잔</span>
+            </p>
+          </div>
+          <div className="rounded-3xl bg-white p-7 shadow-lg">
             <p className="text-base text-gray-400">정산 금액 · 무료 제공</p>
             <p className="mt-2 text-4xl font-bold text-[#5D4037]">0원</p>
           </div>
@@ -486,6 +697,10 @@ export default function AdminPage() {
               <div className="flex items-center justify-between rounded-2xl bg-[#F8F5EF] px-5 py-4">
                 <span className="text-gray-500">🍎 사과 아이스티</span>
                 <span className="text-xl font-bold text-gray-700">{stats.appleTeaCups}잔</span>
+              </div>
+              <div className="flex items-center justify-between rounded-2xl bg-[#F8F5EF] px-5 py-4">
+                <span className="text-gray-500">🌼 청귤 캐모마일 티 (HOT)</span>
+                <span className="text-xl font-bold text-gray-700">{stats.chamomileTeaCups}잔</span>
               </div>
             </div>
           </div>

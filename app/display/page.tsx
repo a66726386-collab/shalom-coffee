@@ -17,13 +17,14 @@ type Order = {
 const getMenuLabel = (order: Order) => {
   if (order.menu === "아메리카노" && order.temperature === "HOT") return "핸드드립 핫 아메리카노";
   if (order.menu === "아메리카노" && order.temperature === "ICE") return "콜드브루 아이스 아메리카노";
+  if (order.menu === "청귤 캐모마일 티") return "청귤 캐모마일 티 (HOT)";
   return order.menu;
 };
 
 const getMenuIcon = (order: Order) =>
   order.menu === "아메리카노"
     ? order.temperature === "ICE" ? "🧊" : "☕"
-    : "🍎";
+    : order.menu === "청귤 캐모마일 티" ? "🌼" : "🍎";
 
 const CALL_SCREEN_TIME = 10000;
 const DISPLAY_TIME = 10 * 60 * 1000;
