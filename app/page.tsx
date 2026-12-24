@@ -11,6 +11,7 @@ type Step =
   | "complete";
 
 type Menu = "hot-americano" | "cold-brew-americano" | "apple" | "cheonggyul-chamomile";
+type CartItem = { menu: Menu; quantity: number };
 
 export default function Home() {
   const [step, setStep] = useState<Step>("name");
@@ -19,6 +20,7 @@ export default function Home() {
   const [menu, setMenu] = useState<Menu | null>(null);
   const [temperature, setTemperature] = useState<"HOT" | "ICE" | null>(null);
   const [quantity, setQuantity] = useState(1);
+  const [cart, setCart] = useState<CartItem[]>([]);
   const [chamomileRemaining, setChamomileRemaining] = useState<number | null>(null);
   const [isChamomileSoldOut, setIsChamomileSoldOut] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -142,101 +144,55 @@ export default function Home() {
   };
 
   const resetOrder = () => {
-    setStep("name");
-    setName("");
-    setMenu(null);
-    setTemperature(null);
-    setQuantity(1);
-    setIsSaving(false);
-    setErrorMessage("");
+    setStep("name"); setName(""); setMenu(null); setTemperature(null);
+    setQuantity(1); setCart([]); setIsSaving(false); setErrorMessage("");
   };
 
-  // 실제 주문 저장
+  const addToCart = () => {
+    if (!menu) return;
+    setCart((current) => {
+      const existing = current.find((item) => item.menu === menu);
+      return existing
+        ? current.map((item) => item.menu === menu ? { ...item, quantity: item.quantity + quantity } : item)
+        : [...current, { menu, quantity }];
+    });
+    setMenu(null); setQuantity(1); setTemperature(null); setErrorMessage(""); setStep("menu");
+  };
+
+  const updateCartQuantity = (itemMenu: Menu, delta: number) => {
+    setCart((current) => current.map((item) => item.menu === itemMenu
+      ? { ...item, quantity: Math.max(0, item.quantity + delta) } : item
+    ).filter((item) => item.quantity > 0));
+  };
+
+  const getCartMenuLabel = (itemMenu: Menu) =>
+    itemMenu === "hot-americano" ? "☕ 핸드드립 핫 아메리카노"
+    : itemMenu === "cold-brew-americano" ? "🧊 콜드브루 아이스 아메리카노"
+    : itemMenu === "cheonggyul-chamomile" ? "🌼 청귤 캐모마일 티 · HOT" : "🍎 사과 아이스티";
+
   const saveOrder = async () => {
-    if (!isOpen) {
-      alert("현재 샬롬커피 주문이 마감되었습니다.");
-      resetOrder();
-      return;
-    }
-
-    if (!name.trim() || !menu) {
-      alert("주문 정보를 확인해주세요.");
-      return;
-    }
-
-    if ((menu === "hot-americano" && temperature !== "HOT") || (menu === "cold-brew-americano" && temperature !== "ICE")) {
-      alert("아메리카노 옵션을 확인해주세요.");
-      return;
-    }
-
-    if (menu === "cold-brew-americano" && !coldBrewAvailable) {
-      alert("콜드브루가 품절되었습니다. 핸드드립 핫 아메리카노를 선택해주세요.");
-      setStep("menu");
-      return;
-    }
-
-    setIsSaving(true);
-    setErrorMessage("");
-
-    const { error } = menu === "cheonggyul-chamomile"
-      ? await supabase.rpc("place_chamomile_order", {
-          p_name: name.trim(),
-          p_quantity: quantity,
-        })
-      : menu === "cold-brew-americano"
-      ? await supabase.rpc("place_cold_brew_order", {
-          p_name: name.trim(),
-          p_quantity: quantity,
-        })
-      : await supabase.from("orders").insert({
-          name: name.trim(),
-          menu: menu === "apple" ? "사과 아이스티" : "아메리카노",
-          temperature: menu === "apple" ? null : temperature,
-          taste: null,
-          quantity,
-          status: "pending",
-        });
-
+    if (!isOpen) { alert("현재 샬롬커피 주문이 마감되었습니다."); resetOrder(); return; }
+    if (!name.trim() || cart.length === 0) { alert("장바구니에 음료를 담아주세요."); return; }
+    setIsSaving(true); setErrorMessage("");
+    const { error } = await supabase.rpc("place_order_cart", {
+      p_name: name.trim(),
+      p_order_group_id: crypto.randomUUID(),
+      p_items: cart.map((item) => ({ menu: item.menu, quantity: item.quantity })),
+    });
     setIsSaving(false);
-
     if (error) {
-      console.error("주문 저장 오류:", error);
-
-      if (menu === "cheonggyul-chamomile") {
-        await refreshChamomileInventory();
-        setErrorMessage(error.message.includes("재고") || error.message.includes("수량")
-          ? "남은 청귤 캐모마일 티 수량이 부족합니다. 메뉴를 다시 확인해주세요."
-          : "한정 메뉴 주문에 실패했습니다. 잠시 후 다시 시도해주세요.");
-        return;
-      }
-
-      if (menu === "cold-brew-americano") {
-        const { data: setting } = await supabase
-          .from("cafe_settings")
-          .select("cold_brew_available")
-          .eq("id", 1)
-          .maybeSingle();
-        if (setting) setColdBrewAvailable(setting.cold_brew_available);
-        setErrorMessage("콜드브루가 품절되어 주문을 접수하지 못했습니다. 핸드드립 핫 아메리카노를 선택해주세요.");
-        setStep("menu");
-        return;
-      }
-
-      setErrorMessage(
-        "주문 저장에 실패했습니다. 잠시 후 다시 시도해주세요."
-      );
-
+      console.error("장바구니 주문 저장 오류:", error);
+      await refreshChamomileInventory();
+      const message = error.message ?? "";
+      if (message.includes("캐모마일") || message.includes("재고")) setErrorMessage("청귤 캐모마일 티 재고가 부족합니다. 장바구니 수량을 확인해주세요.");
+      else if (message.includes("콜드브루")) { setColdBrewAvailable(false); setErrorMessage("콜드브루가 품절되어 주문을 접수하지 못했습니다. 장바구니를 수정해주세요."); }
+      else if (message.includes("마감")) setErrorMessage("현재 샬롬커피 주문이 마감되었습니다.");
+      else setErrorMessage("주문 저장에 실패했습니다. 잠시 후 다시 시도해주세요.");
       return;
     }
-
-    // 주문 완료 화면
-    if (menu === "cheonggyul-chamomile") await refreshChamomileInventory();
+    await refreshChamomileInventory();
     setStep("complete");
-
-    // 주문 완료 후 약 3초 뒤 자동으로 첫 화면
-    setTimeout(() => {
-      resetOrder();
-    }, 3000);
+    setTimeout(() => resetOrder(), 4000);
   };
 
   // =========================
@@ -299,30 +255,13 @@ export default function Home() {
               접수되었습니다.
             </p>
 
-            <div className="mt-9 rounded-3xl bg-[#F8F5EF] p-8">
-              {menu === "hot-americano" ? (
-                  <>
-                    <p className="text-2xl font-bold text-[#5D4037]">핸드드립 핫 아메리카노는 한 잔 추출까지 약 6분 정도 걸립니다.</p>
-                    <p className="mt-3 text-xl font-medium text-gray-700">
-                      주문이 밀리면 약 10분 정도 소요될 수 있습니다.
-                    </p>
-                  </>
-              ) : menu === "cold-brew-americano" ? (
-                <>
-                  <p className="text-2xl font-bold text-[#5D4037]">콜드브루 아이스 아메리카노는 바로 준비됩니다.</p>
-                  <p className="mt-3 text-xl font-medium text-gray-700">콜드브루가 소진되면 핸드드립 핫 아메리카노로 제공됩니다.</p>
-                </>
-              ) : menu === "cheonggyul-chamomile" ? (
-                <p className="text-2xl font-bold text-[#5D4037]">청귤 캐모마일 티는 따뜻하게 바로 준비됩니다.</p>
-              ) : (
-                <p className="text-2xl font-bold text-[#5D4037]">
-                  사과 아이스티는 바로 준비됩니다.
-                </p>
-              )}
-
-              <p className="mt-6 text-2xl font-medium text-gray-700">
-                주문하신 음료는 카운터에서 받아주세요.
-              </p>
+            <div className="mt-9 rounded-3xl bg-[#F8F5EF] p-8 text-left">
+              {cart.map((item) => (
+                <div key={item.menu} className="flex justify-between border-b border-[#E7D7C8] py-3 text-xl font-bold text-[#5D4037]">
+                  <span>{getCartMenuLabel(item.menu)}</span><span>{item.quantity}잔</span>
+                </div>
+              ))}
+              <p className="mt-6 text-center text-2xl font-medium text-gray-700">주문하신 음료는 카운터에서 받아주세요.</p>
             </div>
 
             <p className="mt-8 text-xl text-gray-500">
@@ -431,9 +370,8 @@ export default function Home() {
               샬롬커피
             </h1>
 
-            <p className="mt-4 text-2xl text-[#795548]">
-              {name}님, 무엇을 주문하시겠어요?
-            </p>
+            <p className="mt-4 text-2xl text-[#795548]">{name}님, 무엇을 주문하시겠어요?</p>
+            <p className="mt-2 text-lg font-bold text-[#5D4037]">장바구니 {cart.length}종류 · {cart.reduce((sum, item) => sum + item.quantity, 0)}잔</p>
           </div>
 
           {errorMessage && (
@@ -500,12 +438,8 @@ export default function Home() {
 
           </div>
 
-          <button
-            onClick={() => setStep("name")}
-            className="mx-auto mt-7 block rounded-2xl px-7 py-4 text-xl text-gray-500 hover:bg-white"
-          >
-            ← 이름 다시 입력
-          </button>
+          {cart.length > 0 && <button onClick={() => setStep("confirm")} className="mt-7 w-full rounded-3xl bg-[#5D4037] py-6 text-2xl font-bold text-white shadow-xl">🛒 장바구니 확인 ({cart.reduce((sum, item) => sum + item.quantity, 0)}잔) · 주문하기 →</button>}
+          <button onClick={() => setStep("name")} className="mx-auto mt-7 block rounded-2xl px-7 py-4 text-xl text-gray-500 hover:bg-white">← 이름 다시 입력</button>
         </div>
       </main>
     );
@@ -569,98 +503,40 @@ export default function Home() {
             </button>
 
             <button
-              onClick={() => setStep("confirm")}
+              onClick={addToCart}
               className="flex-1 rounded-3xl bg-[#5D4037] py-6 text-2xl font-bold text-white shadow-xl"
-            >
-              주문 확인 →
-            </button>
+            >🛒 장바구니 담기</button>
           </div>
         </div>
       </main>
     );
   }
 
-  // =========================
-  // ⑥ 주문 확인
-  // =========================
+  // 장바구니 확인
   return (
     <main className="min-h-screen bg-[#F8F5EF] flex items-center justify-center px-6 py-8">
       <div className="w-full max-w-4xl">
-        <div className="mb-7 text-center">
-          <div className="text-7xl">🧾</div>
-
-          <h1 className="mt-4 text-5xl font-bold text-[#3E2723]">
-            주문을 확인해주세요
-          </h1>
-        </div>
-
-        <div className="rounded-[2rem] bg-white p-10 shadow-xl">
-          <div className="border-b-2 border-gray-200 pb-7 text-center">
-            <p className="text-xl text-gray-500">주문자</p>
-
-            <p className="mt-2 text-4xl font-bold text-[#3E2723]">
-              {name}님
-            </p>
-          </div>
-
-          <div className="py-8">
-            <div className="flex items-center justify-between">
-              <span className="text-2xl text-gray-500">메뉴</span>
-
-              <span className="text-2xl font-bold text-gray-800">
-                {menu === "hot-americano" ? "☕ 핸드드립 핫 아메리카노" : menu === "cold-brew-americano" ? "🧊 콜드브루 아이스 아메리카노" : menu === "cheonggyul-chamomile" ? "🌼 청귤 캐모마일 티 · HOT" : "🍎 사과 아이스티"}
-              </span>
-            </div>
-
-            <div className="mt-6 flex items-center justify-between">
-              <span className="text-2xl text-gray-500">수량</span>
-
-              <span className="text-2xl font-bold text-gray-800">
-                {quantity}잔
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-3xl bg-[#F8F5EF] p-7 text-center">
-            <p className="text-xl text-gray-600">
-              음료가 준비되면 교회 본당 TV 화면으로
-              <br />
-              알려드립니다.
-            </p>
-          </div>
-
-          {errorMessage && (
-            <div className="mt-6 rounded-2xl bg-red-50 p-5 text-center text-lg text-red-600">
-              {errorMessage}
-            </div>
+        <div className="mb-7 text-center"><div className="text-7xl">🛒</div><h1 className="mt-4 text-5xl font-bold text-[#3E2723]">장바구니를 확인해주세요</h1><p className="mt-3 text-xl text-[#795548]">{name}님 주문</p></div>
+        <div className="rounded-[2rem] bg-white p-8 shadow-xl">
+          {cart.length === 0 ? <p className="py-10 text-center text-2xl text-gray-500">장바구니가 비어 있습니다.</p> : (
+            <div className="space-y-4">{cart.map((item) => (
+              <div key={item.menu} className="rounded-2xl bg-[#F8F5EF] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-xl font-bold text-[#3E2723]">{getCartMenuLabel(item.menu)}</p><button onClick={() => updateCartQuantity(item.menu, -item.quantity)} className="text-sm font-bold text-red-500 underline">삭제</button></div>
+                <div className="mt-4 flex items-center justify-between"><span className="text-lg text-gray-500">수량</span><div className="flex items-center gap-5">
+                  <button onClick={() => updateCartQuantity(item.menu, -1)} className="h-10 w-10 rounded-full bg-white text-2xl font-bold text-[#5D4037]">−</button><span className="min-w-8 text-center text-2xl font-bold text-[#3E2723]">{item.quantity}</span>
+                  <button onClick={() => updateCartQuantity(item.menu, 1)} disabled={item.menu === "cheonggyul-chamomile" && item.quantity >= (chamomileRemaining ?? 0)} className="h-10 w-10 rounded-full bg-white text-2xl font-bold text-[#5D4037] disabled:opacity-30">+</button>
+                </div></div>
+              </div>
+            ))}</div>
           )}
-
-          <div className="mt-7 flex gap-5">
-            <button
-              onClick={() => setStep("quantity")}
-              disabled={isSaving}
-              className="flex-1 rounded-3xl bg-gray-100 py-6 text-2xl font-bold text-gray-600 disabled:opacity-50"
-            >
-              ← 수정
-            </button>
-
-            <button
-              onClick={saveOrder}
-              disabled={isSaving}
-              className="flex-1 rounded-3xl bg-[#5D4037] py-6 text-2xl font-bold text-white disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isSaving ? "주문 저장 중..." : "주문하기"}
-            </button>
+          {errorMessage && <div className="mt-5 rounded-2xl bg-red-50 p-4 text-center text-lg text-red-600">{errorMessage}</div>}
+          <div className="mt-7 rounded-2xl bg-[#F8F5EF] p-5 text-center"><p className="text-lg text-gray-600">총 주문 수량</p><p className="mt-1 text-4xl font-black text-[#5D4037]">{cart.reduce((sum, item) => sum + item.quantity, 0)}잔</p><p className="mt-3 text-base text-gray-500">음료가 준비되면 교회 본당 TV 화면으로 알려드립니다.</p></div>
+          <div className="mt-7 flex gap-4">
+            <button onClick={() => setStep("menu")} disabled={isSaving} className="flex-1 rounded-3xl bg-gray-100 py-5 text-xl font-bold text-gray-600 disabled:opacity-50">＋ 메뉴 더 담기</button>
+            <button onClick={saveOrder} disabled={isSaving || cart.length === 0} className="flex-1 rounded-3xl bg-[#5D4037] py-5 text-xl font-bold text-white disabled:opacity-50">{isSaving ? "주문 저장 중..." : "주문 확정하기"}</button>
           </div>
         </div>
-
-        <button
-          onClick={resetOrder}
-          disabled={isSaving}
-          className="mx-auto mt-7 block text-lg text-gray-400 underline disabled:opacity-50"
-        >
-          처음으로
-        </button>
+        <button onClick={resetOrder} disabled={isSaving} className="mx-auto mt-6 block text-lg text-gray-400 underline disabled:opacity-50">처음으로</button>
       </div>
     </main>
   );
